@@ -1,0 +1,14 @@
+# Core direct dependencies for Deep-Learning Based Terrain Profile Matching
+# Note: On Windows/Linux, standard PyPI `torch` provides CPU execution by default (or platform default).
+# For NVIDIA CUDA GPU acceleration, see README.md for PyTorch's --index-url option.
+numpy==2.5.5
+pandas==3.1.1
+rasterio==1.5.2
+scipy==1.18.1
+matplotlib==3.11.2
+scikit-learn==1.9.1
+torch==2.15.0
+
+# Interactive Research Dashboard (TerrainMatch)
+streamlit==1.67.0
+plotly==7.2.0
