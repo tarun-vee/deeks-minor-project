@@ -3,11 +3,17 @@
 import html
 import streamlit as st
 
+BASELINE_ALGOS = ["mse_raw", "mse_demean", "ncc", "mad_demean"]
+CNN_ALGOS = ["cnn_cls", "cnn_con"]
+ALL_ALGOS = BASELINE_ALGOS + CNN_ALGOS
+
 ALGO_LABELS = {
     "mse_raw": "Raw MSE",
     "mse_demean": "Demeaned MSE",
     "ncc": "NCC",
     "mad_demean": "Demeaned MAD",
+    "cnn_cls": "Classification CNN",
+    "cnn_con": "Contrastive CNN",
 }
 
 ALGO_COLORS = {
@@ -15,6 +21,8 @@ ALGO_COLORS = {
     "mse_demean": "#059669",
     "ncc": "#D97706",
     "mad_demean": "#DC2626",
+    "cnn_cls": "#7C3AED",
+    "cnn_con": "#0B3D91",
 }
 
 SPLIT_COLORS = {

@@ -1,5 +1,6 @@
 """Read-only cached data loaders and database preparation for TerrainMatch."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -7,9 +8,11 @@ import numpy as np
 import pandas as pd
 import rasterio
 import streamlit as st
+import torch
 
 from src.baselines import prepare_db
 from src.dem_utils import PROJECT_ROOT, load_project_config
+from src.evaluate_cnn import CNN_MODELS, encode_profiles, load_cnn_encoder
 
 
 @st.cache_data(show_spinner=False)
@@ -191,6 +194,91 @@ def get_baseline_results(split: str) -> pd.DataFrame:
     if not csv_path.is_file():
         raise FileNotFoundError(f"Baseline results CSV not found: {csv_path}")
     return pd.read_csv(csv_path)
+
+
+@st.cache_data(show_spinner=False)
+def get_training_history(model_key: str) -> pd.DataFrame:
+    """Load Phase 5 per-epoch training history CSV ('cls' or 'con')."""
+    if model_key not in ("cls", "con"):
+        raise ValueError(f"Training history key must be 'cls' or 'con', got '{model_key}'")
+    cfg = get_project_config()
+    csv_path = PROJECT_ROOT / cfg["paths"]["results_dir"] / "training" / f"{model_key}_history.csv"
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"Training history CSV not found: {csv_path}")
+    return pd.read_csv(csv_path)
+
+
+@st.cache_data(show_spinner=False)
+def get_checkpoint_info(model_key: str) -> dict:
+    """Inspect trained checkpoint file metadata, SHA-256, and parameter counts read-only."""
+    if model_key not in CNN_MODELS:
+        raise ValueError(f"Model key must be one of {CNN_MODELS}, got '{model_key}'")
+    fname = "cls.pt" if model_key == "cnn_cls" else "con.pt"
+    ckpt_path = PROJECT_ROOT / "models" / fname
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(f"Checkpoint file not found: {ckpt_path}")
+
+    raw_bytes = ckpt_path.read_bytes()
+    sha256 = hashlib.sha256(raw_bytes).hexdigest().upper()
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    meta = {
+        k: (list(v.shape) if hasattr(v, "shape") else v)
+        for k, v in ckpt.get("metadata", {}).items()
+        if k != "cell_coords"
+    }
+    total_params = int(
+        sum(
+            t.numel()
+            for k, t in ckpt["model_state_dict"].items()
+            if not k.endswith(("running_mean", "running_var", "num_batches_tracked"))
+        )
+    )
+    enc_params = int(
+        sum(
+            t.numel()
+            for k, t in ckpt["encoder_state_dict"].items()
+            if not k.endswith(("running_mean", "running_var", "num_batches_tracked"))
+        )
+    )
+    return {
+        "path": str(ckpt_path),
+        "filename": fname,
+        "size_bytes": len(raw_bytes),
+        "sha256": sha256,
+        "total_params": total_params,
+        "encoder_params": enc_params,
+        "metadata": meta,
+    }
+
+
+@st.cache_data(show_spinner=False)
+def get_phase6_results(kind: str) -> pd.DataFrame:
+    """Load Phase 6 CSV outputs ('cnn_val', 'cnn_test', 'comparison_val', 'comparison_test', 'summary_metrics')."""
+    allowed = ("cnn_val", "cnn_test", "comparison_val", "comparison_test", "summary_metrics")
+    if kind not in allowed:
+        raise ValueError(f"Unknown Phase 6 CSV '{kind}'. Expected one of {allowed}.")
+    cfg = get_project_config()
+    csv_path = PROJECT_ROOT / cfg["paths"]["results_dir"] / "phase6" / f"{kind}.csv"
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"Phase 6 results CSV not found: {csv_path}")
+    return pd.read_csv(csv_path)
+
+
+@st.cache_resource(show_spinner="Loading trained 1D CNN encoder...")
+def get_cnn_encoder(model_key: str):
+    """Load and cache trained CNN encoder in eval mode without modifying weights."""
+    return load_cnn_encoder(model_key)
+
+
+@st.cache_resource(show_spinner="Encoding 295,704 reference DB profiles (cached once per model & split)...")
+def get_cnn_db_embeddings(model_key: str, split: str) -> torch.Tensor:
+    """Encode clean split database once per (model_key, split) for live cosine retrieval."""
+    if split not in ("val", "test"):
+        raise ValueError(f"Split must be 'val' or 'test', got '{split}'")
+    d = get_dataset_npz()
+    encoder, _ = get_cnn_encoder(model_key)
+    db_arr = np.array(d[f"{split}_db_X"], dtype=np.float32, copy=False)
+    return encode_profiles(encoder, db_arr, batch_size=2048)
 
 
 def raster_xy_to_utm(xy: np.ndarray, transform_tuple: tuple) -> tuple[np.ndarray, np.ndarray]:

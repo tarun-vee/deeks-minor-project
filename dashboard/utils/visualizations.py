@@ -6,9 +6,21 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from dashboard.utils.data_loader import raster_xy_to_utm
-from dashboard.utils.formatters import ALGO_COLORS, ALGO_LABELS, SPLIT_COLORS, format_condition_label
+from dashboard.utils.formatters import (
+    ALGO_COLORS,
+    ALGO_LABELS,
+    ALL_ALGOS,
+    BASELINE_ALGOS,
+    SPLIT_COLORS,
+    format_condition_label,
+)
 
-ALGO_ORDER = ["mse_raw", "mse_demean", "ncc", "mad_demean"]
+ALGO_ORDER = BASELINE_ALGOS
+ALL_COND_ORDER = [
+    "clean", "sigma0", "sigma1", "sigma2", "sigma5", "sigma10", "sigma20",
+    "keep100", "keep75", "keep50", "keep25", "bias0", "bias5", "bias20",
+    "drift0", "drift5", "drift20", "combined",
+]
 COND_ORDER = [
     "clean", "sigma1", "sigma2", "sigma5", "sigma10", "sigma20",
     "keep75", "keep50", "keep25", "bias0", "bias5", "bias20",
@@ -229,16 +241,240 @@ def plot_noise_overlay_and_diff(clean: np.ndarray, degraded: np.ndarray, cond_na
     return _apply_base_layout(fig, height=500)
 
 
-def plot_baseline_metric_across_conditions(df_split: pd.DataFrame, metric: str, ylabel: str, title: str, scale_pct: bool = False, log_y: bool = False) -> go.Figure:
-    sub = df_split[df_split["condition"].isin(COND_ORDER)].copy()
+def plot_metric_across_conditions(
+    df_split: pd.DataFrame,
+    metric: str,
+    ylabel: str,
+    title: str,
+    algos: list[str] | None = None,
+    conditions: list[str] | None = None,
+    scale_pct: bool = False,
+    log_y: bool = False,
+) -> go.Figure:
+    """Grouped bar chart of any evaluation metric across selected algorithms and conditions."""
+    algo_list = algos if algos else ALL_ALGOS
+    cond_list = conditions if conditions else ALL_COND_ORDER
+    sub = df_split[df_split["condition"].isin(cond_list)].copy()
     fig = go.Figure()
-    for algo in ALGO_ORDER:
-        adf = sub[sub["algorithm"] == algo].set_index("condition").reindex(COND_ORDER)
+    for algo in algo_list:
+        adf = sub[sub["algorithm"] == algo].set_index("condition").reindex(cond_list)
         vals = adf[metric].values * (100.0 if scale_pct else 1.0)
-        fig.add_trace(go.Bar(x=COND_ORDER, y=vals, name=ALGO_LABELS[algo], marker_color=ALGO_COLORS[algo]))
+        fig.add_trace(
+            go.Bar(
+                x=cond_list,
+                y=vals,
+                name=ALGO_LABELS.get(algo, algo),
+                marker_color=ALGO_COLORS.get(algo, "#1D4ED8"),
+            )
+        )
     fig.update_layout(barmode="group", title=title)
     fig.update_xaxes(tickangle=-25)
     fig.update_yaxes(title_text=ylabel, type="log" if log_y else "linear")
+    return _apply_base_layout(fig, height=450)
+
+
+def plot_baseline_metric_across_conditions(df_split: pd.DataFrame, metric: str, ylabel: str, title: str, scale_pct: bool = False, log_y: bool = False) -> go.Figure:
+    return plot_metric_across_conditions(
+        df_split=df_split,
+        metric=metric,
+        ylabel=ylabel,
+        title=title,
+        algos=ALGO_ORDER,
+        conditions=COND_ORDER,
+        scale_pct=scale_pct,
+        log_y=log_y,
+    )
+
+
+def plot_cnn_training_curves(df_cls: pd.DataFrame, df_con: pd.DataFrame) -> go.Figure:
+    """Interactive 2x2 Phase 5 training loss and validation retrieval curves."""
+    fig = make_subplots(
+        rows=2,
+        cols=2,
+        subplot_titles=(
+            "Model A (Classification) Training CE Loss",
+            "Model B (Contrastive) Training InfoNCE Loss",
+            "Validation Top-1 Accuracy (σ = 5 m Retrieval)",
+            "Validation Top-5 Accuracy (σ = 5 m Retrieval)",
+        ),
+        vertical_spacing=0.16,
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=df_cls["epoch"], y=df_cls["train_loss"], mode="lines+markers",
+            name="CLS Train Loss", line=dict(color=ALGO_COLORS["cnn_cls"], width=2.4),
+        ),
+        row=1, col=1,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=df_con["epoch"], y=df_con["train_loss"], mode="lines+markers",
+            name="CON Train Loss", line=dict(color=ALGO_COLORS["cnn_con"], width=2.4),
+        ),
+        row=1, col=2,
+    )
+
+    for key, df_h, lbl in [("cnn_cls", df_cls, "Classification CNN"), ("cnn_con", df_con, "Contrastive CNN")]:
+        clr = ALGO_COLORS[key]
+        fig.add_trace(
+            go.Scatter(
+                x=df_h["epoch"], y=df_h["val_top1_sigma5"] * 100.0, mode="lines+markers",
+                name=lbl, line=dict(color=clr, width=2.5), legendgroup=key,
+            ),
+            row=2, col=1,
+        )
+        best_rows = df_h[df_h["is_best"].astype(bool)]
+        if not best_rows.empty:
+            best_row = best_rows.iloc[-1]
+            fig.add_trace(
+                go.Scatter(
+                    x=[best_row["epoch"]], y=[best_row["val_top1_sigma5"] * 100.0],
+                    mode="markers", marker=dict(size=13, color=clr, symbol="star", line=dict(color="#0F294A", width=1)),
+                    name=f"{lbl} Selected (Ep {int(best_row['epoch'])})",
+                    legendgroup=key,
+                ),
+                row=2, col=1,
+            )
+        fig.add_trace(
+            go.Scatter(
+                x=df_h["epoch"], y=df_h["val_top5_sigma5"] * 100.0, mode="lines+markers",
+                name=f"{lbl} Top-5", line=dict(color=clr, width=2.5, dash="dot"),
+                legendgroup=key, showlegend=False,
+            ),
+            row=2, col=2,
+        )
+
+    fig.update_xaxes(title_text="Epoch", dtick=2)
+    fig.update_yaxes(title_text="Cross-Entropy Loss", row=1, col=1)
+    fig.update_yaxes(title_text="Symmetric InfoNCE Loss", row=1, col=2)
+    fig.update_yaxes(title_text="Val Top-1 (%)", range=[0, 105], row=2, col=1)
+    fig.update_yaxes(title_text="Val Top-5 (%)", range=[0, 105], row=2, col=2)
+    return _apply_base_layout(fig, height=620)
+
+
+def plot_all_methods_clean_comparison(df_split: pd.DataFrame) -> go.Figure:
+    """Clean-condition Top-1/Top-5, roughness breakdown, and median error for all 6 methods."""
+    clean = df_split[df_split["condition"] == "clean"].set_index("algorithm").reindex(ALL_ALGOS)
+    labels = [ALGO_LABELS[a] for a in ALL_ALGOS]
+    fig = make_subplots(
+        rows=1, cols=3,
+        subplot_titles=("Clean Top-1 & Top-5 (%)", "Clean Top-1 by Roughness (%)", "Clean Median Error (m)"),
+    )
+    fig.add_trace(go.Bar(x=labels, y=clean["top1_accuracy"] * 100, name="Top-1", marker_color="#0B3D91"), row=1, col=1)
+    fig.add_trace(go.Bar(x=labels, y=clean["top5_accuracy"] * 100, name="Top-5", marker_color="#93C5FD"), row=1, col=1)
+    for col, nm, clr in [("top1_flat", "Flat", "#A7F3D0"), ("top1_moderate", "Moderate", "#10B981"), ("top1_rugged", "Rugged", "#047857")]:
+        fig.add_trace(go.Bar(x=labels, y=clean[col] * 100, name=nm, marker_color=clr), row=1, col=2)
+    fig.add_trace(
+        go.Bar(
+            x=labels, y=clean["median_localization_error_m"],
+            marker_color=[ALGO_COLORS[a] for a in ALL_ALGOS], showlegend=False,
+        ),
+        row=1, col=3,
+    )
+    fig.update_xaxes(tickangle=-20)
+    fig.update_yaxes(range=[0, 106], title_text="Accuracy (%)", row=1, col=1)
+    fig.update_yaxes(range=[0, 106], row=1, col=2)
+    fig.update_yaxes(title_text="Median Error (m)", row=1, col=3)
+    return _apply_base_layout(fig, height=410)
+
+
+def plot_all_methods_robustness_sweeps(df_split: pd.DataFrame) -> go.Figure:
+    """2x2 degradation severity sweeps comparing all 6 methods."""
+    sweeps = [
+        ("Gaussian Noise", [("sigma0", 0), ("sigma1", 1), ("sigma2", 2), ("sigma5", 5), ("sigma10", 10), ("sigma20", 20)], "Gaussian Noise σ (m)"),
+        ("Sparsification", [("keep100", 100), ("keep75", 75), ("keep50", 50), ("keep25", 25)], "Kept Samples (%)"),
+        ("Elevation Bias (σ=2 m)", [("bias0", 0), ("bias5", 5), ("bias20", 20)], "Bias Std (m)"),
+        ("Elevation Drift (σ=2 m)", [("drift0", 0), ("drift5", 5), ("drift20", 20)], "Drift Std (m)"),
+    ]
+    fig = make_subplots(rows=2, cols=2, subplot_titles=[s[0] for s in sweeps], vertical_spacing=0.16)
+    positions = [(1, 1), (1, 2), (2, 1), (2, 2)]
+    for (title, pairs, xlabel), (r, c) in zip(sweeps, positions):
+        names = [p[0] for p in pairs]
+        xs = [p[1] for p in pairs]
+        for algo in ALL_ALGOS:
+            sub = df_split[(df_split["algorithm"] == algo) & (df_split["condition"].isin(names))].set_index("condition").reindex(names)
+            width = 2.8 if algo.startswith("cnn_") else 2.0
+            fig.add_trace(
+                go.Scatter(
+                    x=xs, y=sub["top1_accuracy"] * 100, mode="lines+markers",
+                    name=ALGO_LABELS[algo], line=dict(color=ALGO_COLORS[algo], width=width),
+                    legendgroup=algo, showlegend=(r == 1 and c == 1),
+                ),
+                row=r, col=c,
+            )
+        fig.update_xaxes(title_text=xlabel, autorange="reversed" if title == "Sparsification" else True, row=r, col=c)
+        fig.update_yaxes(title_text="Top-1 (%)", range=[0, 105], row=r, col=c)
+    return _apply_base_layout(fig, height=640)
+
+
+def plot_val_vs_test_generalization(df_val: pd.DataFrame, df_test: pd.DataFrame) -> go.Figure:
+    """Validation vs Test generalization summary and 18-condition parity scatter."""
+    labels = [ALGO_LABELS[a] for a in ALL_ALGOS]
+    v_mean = df_val.groupby("algorithm")["top1_accuracy"].mean().reindex(ALL_ALGOS) * 100.0
+    t_mean = df_test.groupby("algorithm")["top1_accuracy"].mean().reindex(ALL_ALGOS) * 100.0
+    v_comb = df_val[df_val["condition"] == "combined"].set_index("algorithm").reindex(ALL_ALGOS)["top1_accuracy"] * 100.0
+    t_comb = df_test[df_test["condition"] == "combined"].set_index("algorithm").reindex(ALL_ALGOS)["top1_accuracy"] * 100.0
+
+    fig = make_subplots(
+        rows=1, cols=2,
+        subplot_titles=("Mean (18 Conds) & Combined Top-1: Val vs Test", "Condition-Wise Generalization Parity (18 × 6)"),
+    )
+    fig.add_trace(go.Bar(x=labels, y=v_mean.values, name="Mean Val", marker_color="#93C5FD"), row=1, col=1)
+    fig.add_trace(go.Bar(x=labels, y=t_mean.values, name="Mean Test", marker_color="#1D4ED8"), row=1, col=1)
+    fig.add_trace(go.Bar(x=labels, y=v_comb.values, name="Combined Val", marker_color="#FCD34D"), row=1, col=1)
+    fig.add_trace(go.Bar(x=labels, y=t_comb.values, name="Combined Test", marker_color="#EA580C"), row=1, col=1)
+
+    merged = df_val[["condition", "algorithm", "top1_accuracy"]].merge(
+        df_test[["condition", "algorithm", "top1_accuracy"]],
+        on=["condition", "algorithm"],
+        suffixes=("_val", "_test"),
+    )
+    for algo in ALL_ALGOS:
+        sub = merged[merged["algorithm"] == algo]
+        fig.add_trace(
+            go.Scatter(
+                x=sub["top1_accuracy_val"] * 100.0,
+                y=sub["top1_accuracy_test"] * 100.0,
+                mode="markers",
+                name=ALGO_LABELS[algo],
+                marker=dict(color=ALGO_COLORS[algo], size=8.5),
+                text=sub["condition"],
+                hovertemplate="%{text}<br>Val: %{x:.2f}%<br>Test: %{y:.2f}%<extra></extra>",
+            ),
+            row=1, col=2,
+        )
+    fig.add_trace(
+        go.Scatter(x=[0, 100], y=[0, 100], mode="lines", line=dict(color="#475569", dash="dash"), name="Parity (y = x)"),
+        row=1, col=2,
+    )
+    fig.update_xaxes(tickangle=-20, row=1, col=1)
+    fig.update_yaxes(title_text="Top-1 Accuracy (%)", range=[0, 105], row=1, col=1)
+    fig.update_xaxes(title_text="Validation Top-1 (%)", range=[0, 105], row=1, col=2)
+    fig.update_yaxes(title_text="Test Top-1 (%)", range=[0, 105], row=1, col=2)
+    return _apply_base_layout(fig, height=460)
+
+
+def plot_inference_times(df_val: pd.DataFrame, df_test: pd.DataFrame) -> go.Figure:
+    """Compare online query inference latency (ms/query) vs offline DB prep time (s)."""
+    labels = [ALGO_LABELS[a] for a in ALL_ALGOS]
+    v_q = df_val.groupby("algorithm")["avg_query_runtime_ms"].mean().reindex(ALL_ALGOS)
+    t_q = df_test.groupby("algorithm")["avg_query_runtime_ms"].mean().reindex(ALL_ALGOS)
+    v_db = df_val.groupby("algorithm")["db_prep_time_s"].first().reindex(ALL_ALGOS)
+    t_db = df_test.groupby("algorithm")["db_prep_time_s"].first().reindex(ALL_ALGOS)
+
+    fig = make_subplots(
+        rows=1, cols=2,
+        subplot_titles=("Online Query Retrieval + Encoding (ms / query)", "Offline Reference DB Prep / Encoding Time (s)"),
+    )
+    fig.add_trace(go.Bar(x=labels, y=v_q.values, name="Validation (online)", marker_color="#93C5FD"), row=1, col=1)
+    fig.add_trace(go.Bar(x=labels, y=t_q.values, name="Test (online)", marker_color="#0B3D91"), row=1, col=1)
+    fig.add_trace(go.Bar(x=labels, y=v_db.values, name="Validation DB (offline)", marker_color="#A7F3D0"), row=1, col=2)
+    fig.add_trace(go.Bar(x=labels, y=t_db.values, name="Test DB (offline)", marker_color="#047857"), row=1, col=2)
+
+    fig.update_xaxes(tickangle=-20)
+    fig.update_yaxes(title_text="ms / query", row=1, col=1)
+    fig.update_yaxes(title_text="Seconds (once per split)", row=1, col=2)
     return _apply_base_layout(fig, height=430)
 
 

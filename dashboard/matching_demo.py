@@ -10,7 +10,14 @@ from dashboard.utils.data_loader import (
     get_project_config,
     raster_xy_to_utm,
 )
-from dashboard.utils.formatters import ALGO_LABELS, format_condition_label, render_kpi_card, render_page_header
+from dashboard.utils.formatters import (
+    ALGO_LABELS,
+    ALL_ALGOS,
+    CNN_ALGOS,
+    format_condition_label,
+    render_kpi_card,
+    render_page_header,
+)
 from dashboard.utils.metrics import run_single_query_match
 from dashboard.utils.visualizations import plot_matching_map, plot_matching_profiles
 
@@ -18,7 +25,7 @@ from dashboard.utils.visualizations import plot_matching_map, plot_matching_prof
 def render() -> None:
     render_page_header(
         "Interactive Terrain Matching Demo",
-        "Run live Top-5 retrieval against the 295,704-profile reference database using src/baselines.py.",
+        "Run live Top-5 retrieval across 295,704 clean reference profiles using Phase 4 baselines or Phase 5 trained 1D CNNs.",
     )
 
     cfg = get_project_config()
@@ -37,7 +44,7 @@ def render() -> None:
         n_q = ds_info["shapes"][f"{split}_q_X"][0]
         q_idx = st.number_input(f"Query Index (0–{n_q - 1})", min_value=0, max_value=n_q - 1, value=0, step=1)
     with c4:
-        algo = st.selectbox("Matching Algorithm", ["mse_raw", "mse_demean", "ncc", "mad_demean"], format_func=lambda a: ALGO_LABELS[a])
+        algo = st.selectbox("Matching Algorithm", ALL_ALGOS, format_func=lambda a: ALGO_LABELS[a])
 
     run_btn = st.button("Run Live Matching", type="primary")
     state_key = "tm_last_match"
@@ -55,7 +62,19 @@ def render() -> None:
     qe, qn = raster_xy_to_utm(res["query_xy"], tf)
     pe, pn = raster_xy_to_utm(top1["xy"], tf)
 
-    score_name = "NCC Score (max=1)" if algo == "ncc" else f"{ALGO_LABELS[algo]} Distance (min=0)"
+    if algo in CNN_ALGOS:
+        score_name = "Cosine Similarity [-1, 1] (uncalibrated)"
+        method_note = (
+            f"Active method: <strong>{ALGO_LABELS[algo]}</strong> (Phase 5/6 pipeline: per-profile <code>(x − mean) / 50.0 m</code> "
+            "normalization → 64-D L2-normalized embedding → cosine nearest-neighbor search over cached DB embeddings; "
+            "cosine similarity is not a calibrated probability)."
+        )
+    elif algo == "ncc":
+        score_name = "NCC Score (max=1)"
+        method_note = f"Active method: <strong>{ALGO_LABELS[algo]}</strong> (Phase 4 demeaned normalized cross-correlation via <code>src/baselines.py</code>)."
+    else:
+        score_name = f"{ALGO_LABELS[algo]} Distance (min=0)"
+        method_note = f"Active method: <strong>{ALGO_LABELS[algo]}</strong> (Phase 4 conventional profile distance via <code>src/baselines.py</code>)."
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         render_kpi_card("Top-1 Localization Error", f"{res['top1_error_m']:.1f} m", "HIT (<= 150 m)" if res["top1_hit"] else "MISS (> 150 m)")
@@ -69,12 +88,12 @@ def render() -> None:
     st.markdown(
         f"""
         <div class="tm-note">
-            <strong>Scientific Localization Distinction:</strong> Continuous off-grid query #{int(q_idx)}
+            {method_note}<br>
+            <strong>Localization Detail:</strong> Continuous off-grid query #{int(q_idx)}
             (actual UTM: E {qe[0]:,.1f} m, N {qn[0]:,.1f} m in <code>{split_blocks.loc[res['query_block_pos'], 'id']}</code>)
-            is matched against the discrete 120 m-stride reference database. Top-1 retrieves reference profile
+            is matched against the discrete 120 m-stride {split} reference database. Top-1 retrieves reference profile
             <code>#{top1['db_index']}</code> (predicted UTM: E {pe[0]:,.1f} m, N {pn[0]:,.1f} m), yielding a geographic
             localization error of <strong>{res['top1_error_m']:.1f} m</strong> (threshold: {res['tol_m']:.0f} m).
-            This is continuous 150 m proximity localization rather than exact vector retrieval or 500 m cell classification.
         </div>
         """,
         unsafe_allow_html=True,

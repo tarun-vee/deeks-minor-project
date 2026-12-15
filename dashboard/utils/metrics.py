@@ -4,13 +4,16 @@ import numpy as np
 import pandas as pd
 
 from src.baselines import search
+from src.evaluate_cnn import CNN_MODELS, encode_profiles, retrieve_cosine_topk
 from dashboard.utils.data_loader import (
+    get_cnn_db_embeddings,
+    get_cnn_encoder,
     get_conditions_npz,
     get_dataset_npz,
     get_prepared_database,
     get_project_config,
 )
-from dashboard.utils.formatters import ALGO_LABELS
+from dashboard.utils.formatters import ALGO_LABELS, ALL_ALGOS
 
 
 def compute_profile_stats(profile: np.ndarray, spacing_m: float = 60.0) -> dict:
@@ -55,16 +58,17 @@ def compute_degradation_metrics(clean: np.ndarray, degraded: np.ndarray, cond_na
 
 
 def run_single_query_match(split: str, condition: str, query_idx: int, algorithm: str, k: int = 5) -> dict:
-    """Execute existing src/baselines.py matching for one query against the split's clean DB."""
+    """Execute conventional or CNN retrieval for one query against the split's clean DB."""
     if split not in ("val", "test"):
         raise ValueError(f"Matching demo requires 'val' or 'test' split, got '{split}'.")
+    if algorithm not in ALL_ALGOS:
+        raise ValueError(f"Unknown algorithm '{algorithm}'. Expected one of {ALL_ALGOS}.")
 
     cfg = get_project_config()
     tol_m = float(cfg.get("evaluation", {}).get("localization_tolerance_m", 150.0))
 
     d = get_dataset_npz()
     c = get_conditions_npz()
-    prep = get_prepared_database(split)
 
     clean_profile = np.array(d[f"{split}_q_X"][query_idx], dtype=np.float32, copy=True)
     cond_key = f"{split}_{condition}"
@@ -80,7 +84,14 @@ def run_single_query_match(split: str, condition: str, query_idx: int, algorithm
     db_head = d[f"{split}_db_head"]
     db_block = d[f"{split}_db_block"]
 
-    idx, scores = search(query_profile[None, :], prep, method=algorithm, k=k)
+    if algorithm in CNN_MODELS:
+        encoder, _ = get_cnn_encoder(algorithm)
+        db_emb = get_cnn_db_embeddings(algorithm, split)
+        q_emb = encode_profiles(encoder, query_profile[None, :], batch_size=1)
+        idx, scores = retrieve_cosine_topk(q_emb, db_emb, k=k, q_chunk=1)
+    else:
+        prep = get_prepared_database(split)
+        idx, scores = search(query_profile[None, :], prep, method=algorithm, k=k)
     top_indices = idx[0]
     top_scores = scores[0]
 

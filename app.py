@@ -12,8 +12,10 @@ if str(ROOT_DIR) not in sys.path:
 
 from dashboard import (
     baseline_performance,
+    cnn_models,
     dataset_explorer,
     matching_demo,
+    model_evaluation,
     noise_analysis,
     overview,
     profile_explorer,
@@ -35,7 +37,9 @@ PAGES = {
     "3. Elevation Profile Explorer": profile_explorer.render,
     "4. Noise Analysis": noise_analysis.render,
     "5. Baseline Performance": baseline_performance.render,
-    "6. Interactive Matching Demo": matching_demo.render,
+    "6. CNN Models": cnn_models.render,
+    "7. Model Evaluation": model_evaluation.render,
+    "8. Matching Demo": matching_demo.render,
 }
 
 with st.sidebar:
@@ -50,8 +54,8 @@ with st.sidebar:
         Deep-Learning Based Terrain Profile Matching for Robust GPS-Denied Navigation
 
         **Current Scope**  
-        Phases 1–4 Complete (Candidate D Split, Opt1 Trajectories, Independent Noise, Conventional Baselines).  
-        *Phase 5 CNN models pending.*
+        Phases 1–6 Complete (Candidate D Split, Opt1 Trajectories, Independent Noise, Conventional Baselines, Classification & Contrastive 1D CNNs, Full 6-Method Evaluation).  
+        *Phase 7 ablation experiments pending.*
         """
     )
 

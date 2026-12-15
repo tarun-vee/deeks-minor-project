@@ -1,0 +1,17 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Large datasets
+*.npz
+
+# Virtual environments
+venv/
+.venv/
+
+# Environment variables
+.env
+
+# Temporary files
+*.log
+.DS_Store
